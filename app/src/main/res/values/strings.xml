@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Avel</string>
+    <string name="tile_label">Avel</string>
+    <string name="notif_channel_name">Tunnel status</string>
+</resources>
