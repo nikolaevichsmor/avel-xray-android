@@ -1,0 +1,72 @@
+<h1>
+  <img src="assets/logo.svg" alt="avel-xray-android" width="64" height="64" align="absmiddle">&nbsp;&nbsp;avel-xray-android
+</h1>
+
+<p>
+  <a href="https://github.com/nikolaevichsmor/avel-xray-android/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/nikolaevichsmor/avel-xray-android/build.yml?label=build" alt="build"></a>
+  <img src="https://img.shields.io/badge/version-1.0.0-2563EB" alt="version">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/nikolaevichsmor/avel-xray-android" alt="license"></a>
+  <a href="https://github.com/XTLS/Xray-core"><img src="https://img.shields.io/badge/core-Xray%20v26.11.9-2563EB" alt="core"></a>
+  <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84" alt="Android">
+</p>
+
+Native Android client (Kotlin + Jetpack Compose) for [Xray-core](https://github.com/XTLS/Xray-core), companion to [avel-xray](https://github.com/nikolaevichsmor/avel-xray) on Windows and Linux.
+
+Uses a single tunnel backend (`Xray native TUN`, PR `#7130`) with no local SOCKS5/HTTP listener port, Zero-Geo defaults, and Go memory caps (`GOMEMLIMIT=96MiB`, `GOGC=75`).
+
+<p align="center">
+  <img src="assets/android-home.png" alt="avel-xray-android — Home tab" width="31%">&nbsp;
+  <img src="assets/android-servers.png" alt="avel-xray-android — Servers tab" width="31%">&nbsp;
+  <img src="assets/android-routing.png" alt="avel-xray-android — Routing settings" width="31%">
+</p>
+
+## What Is Included in 1.0.0
+
+- **Core & stability**
+  - `Xray-core v26.11.9` via `AndroidLibXrayLite v26.12.11` (commit `2588aa7d`), built with `-tags http2legacy` to avoid `XTLS/Xray-core#6797`.
+  - Regression test (`scripts/test_http2legacy_6797.py`) and 16 KB ELF LOAD alignment check (`llvm-readelf -lW`) enforced in CI for `arm64-v8a` and `armeabi-v7a`.
+  - Optional reconnect on default network switch (`registerDefaultNetworkCallback`), Quick Settings tile, and silent ongoing VPN notification (`IMPORTANCE_DEFAULT`, no sound/vibration/badge).
+- **Protocol support**
+  - `VLESS` only: `REALITY`, `TLS`, `TCP/Vision`, `XHTTP` (with `extra` JSON pass-through), and `ML-KEM-768` encryption.
+- **Servers & subscriptions**
+  - Offline-first refresh: connecting never waits on network updates, and failed/empty refreshes keep the last working node list.
+  - Optional auto-update on launch (Wi-Fi only by default; interval from server header or 6/12/24 h).
+  - TCP ping (default, configurable timeout) and real outbound delay ping (configurable HTTPS probe URL). `Best` runs real delay probes and selects the lowest node.
+  - `X-HWID` header disabled by default; `User-Agent: Avel/1.0.0 (Android)`.
+- **Routing & DNS (Zero-Geo)**
+  - No `geoip.dat` or `geosite.dat` bundled or loaded.
+  - `Bypass LAN`, `Bypass RU` (compact `.ru / .su / .rf` rules), `Block QUIC` (UDP/443), `IPv6` (`Ignore / Block / Tunnel`), `Domain strategy` (`AsIs / IPIfNonMatch`), custom `MTU`, `AdBlock DNS`, and `Split DNS for RU`.
+  - Custom rules supporting domains, IPs, and per-app UID routing (`RegisterProcessFinder` + `ConnectivityManager.getConnectionOwnerUid` on Android 10+).
+  - Per-app proxy (`All / Bypass selected / Only selected`).
+- **Interface & theming**
+  - Three tabs (`Home`, `Servers`, `Settings`) with Material 3 Expressive components.
+  - `Dynamic color` enabled by default on Android 12+ with `Graphite` fallback, `System / Light / Dark` mode, and `AMOLED pure black`.
+  - `Home` uses the rotating `Cookie9Sided` shape as the connect/disconnect control with a subtle `Tap to connect` cue when disconnected.
+- **Privacy & security defaults**
+  - Zero telemetry, zero push tokens, `allowBackup="false"`, `cleartextTrafficPermitted="false"`.
+  - Subscription URLs and node credentials are encrypted at rest with Android Keystore (`AES-256-GCM`).
+  - `log.access = "none"` and `log.error = ""` by default; optional RAM-only debug log with no disk log file and redacted diagnostics copy.
+  - No `QUERY_ALL_PACKAGES` permission (queries launchable apps only via `<queries>`).
+
+## Limitations
+
+- Non-root Android split tunneling cannot hide `tun0`, `/proc/net/route`, or `queryIntentServices("android.net.VpnService")` from apps that inspect system APIs.
+- Only `VLESS` links are supported in `1.0.0` (no VMess, Trojan, Shadowsocks, Hysteria2, or WireGuard yet).
+- GitHub Actions currently builds debug APK artifacts; signed release builds require configuring a release keystore outside this repository.
+
+## Build from Source
+
+Requirements: Go `1.27`, JDK `21`, Android SDK (`platforms;android-37.1`, `build-tools;37.0.0`), Android NDK `29.0.14206865`, and Gradle `9.9.4`.
+
+```bash
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+bash scripts/build_core.sh
+python3 scripts/test_http2legacy_6797.py .tmp_build/xray-host
+gradle --no-daemon --console=plain testDebugUnitTest assembleDebug
+```
+
+CI (`.github/workflows/build.yml`) runs the full sequence automatically on pushes to `main` and `v*` tags, verifies 16 KB `.so` alignment inside the APK, and uploads debug APKs with SHA-256 checksums.
+
+## License
+
+Licensed under [GNU GPL-3.0](LICENSE). Third-party components are listed in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
