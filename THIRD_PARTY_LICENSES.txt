@@ -1,0 +1,10 @@
+Third-party components used by avel-xray-android:
+
+1. Xray-core (https://github.com/XTLS/Xray-core)
+   License: Mozilla Public License 2.0 (MPL-2.0)
+
+2. AndroidLibXrayLite (https://github.com/2dust/AndroidLibXrayLite)
+   License: GNU Lesser General Public License v3.0 (LGPL-3.0)
+
+3. AndroidX / Jetpack Compose / Kotlin / Gson / Coroutines
+   License: Apache License 2.0
