@@ -29,8 +29,30 @@ android {
         }
     }
 
+    signingConfigs {
+        create("release") {
+            val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
+            val ksPass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            val keyAliasVal = System.getenv("ANDROID_KEY_ALIAS")
+            val keyPass = System.getenv("ANDROID_KEY_PASSWORD")
+            if (!ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && !keyAliasVal.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+                val ksFile = file(ksPath)
+                if (ksFile.exists()) {
+                    storeFile = ksFile
+                    storePassword = ksPass
+                    keyAlias = keyAliasVal
+                    keyPassword = keyPass
+                }
+            }
+        }
+    }
+
     buildTypes {
         release {
+            val relSigning = signingConfigs.getByName("release")
+            if (relSigning.storeFile != null) {
+                signingConfig = relSigning
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

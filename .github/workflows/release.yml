@@ -1,0 +1,227 @@
+name: Release Android APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Version label for manual test build'
+        required: false
+        default: 'dev'
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.27'
+  NDK_VERSION: '29.0.14206865'
+  GRADLE_VERSION: '9.9.4'
+  CERT_SHA256: '0E:A9:C0:05:CE:77:B0:23:40:38:C9:34:C8:08:1B:66:39:B6:A3:6B:60:1F:B1:5E:30:65:0C:1D:2B:FE:11:22'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify app version matches tag
+        if: github.ref_type == 'tag'
+        run: |
+          set -euo pipefail
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          APP_VER="$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')"
+          if [ -z "${APP_VER}" ] || [ "${APP_VER}" != "${TAG_VER}" ]; then
+            echo "ERROR: versionName (${APP_VER}) does not match git tag ${GITHUB_REF_NAME} (${TAG_VER})" >&2
+            exit 1
+          fi
+          echo "Version verified: ${APP_VER}"
+
+      - name: Verify release signing secrets are present
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "ERROR: Missing GitHub Actions secret ${name}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          log-accepted-android-sdk-licenses: false
+          cmdline-tools-version: '14742923'
+          packages: 'platforms;android-37.1 build-tools;37.0.0 platform-tools'
+
+      - name: Install Android NDK
+        run: |
+          echo "y" | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" \
+            --channel=0 \
+            --install "ndk;${NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${NDK_VERSION}" >> "${GITHUB_ENV}"
+
+      - name: Cache native Xray core
+        id: native_cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/libs/libv2ray.aar
+            .tmp_build/xray-host
+          key: native-${{ runner.os }}-go${{ env.GO_VERSION }}-ndk${{ env.NDK_VERSION }}-${{ hashFiles('scripts/build_core.sh') }}
+
+      - name: Build Xray core AAR (-tags http2legacy) and host test binary
+        if: steps.native_cache.outputs.cache-hit != 'true'
+        run: bash scripts/build_core.sh
+
+      - name: Run XTLS/Xray-core#6797 blackhole regression test
+        run: python3 scripts/test_http2legacy_6797.py .tmp_build/xray-host
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Decode release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          KS_PATH="${RUNNER_TEMP}/avel-release.jks"
+          printf '%s' "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KS_PATH}"
+          chmod 600 "${KS_PATH}"
+          echo "ANDROID_KEYSTORE_PATH=${KS_PATH}" >> "${GITHUB_ENV}"
+
+      - name: Run tests, vital lint, and assemble signed release APKs
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle --no-daemon --console=plain testDebugUnitTest lintVitalRelease assembleRelease
+
+      - name: Remove decoded keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/avel-release.jks"
+
+      - name: Package, verify signatures, 16 KB alignment, and checksums
+        id: pkg
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            LABEL="${GITHUB_REF_NAME}"
+          else
+            LABEL="${{ github.event.inputs.tag || 'dev' }}"
+          fi
+          OUT="release-assets"
+          mkdir -p "${OUT}"
+
+          ARM64_SRC="$(ls app/build/outputs/apk/release/*arm64-v8a*release.apk | grep -v unsigned | head -n 1)"
+          ARMV7_SRC="$(ls app/build/outputs/apk/release/*armeabi-v7a*release.apk | grep -v unsigned | head -n 1)"
+          UNIV_SRC="$(ls app/build/outputs/apk/release/*universal*release.apk | grep -v unsigned | head -n 1)"
+
+          cp "${ARM64_SRC}" "${OUT}/avel-xray-android-${LABEL}-arm64-v8a.apk"
+          cp "${ARMV7_SRC}" "${OUT}/avel-xray-android-${LABEL}-armeabi-v7a.apk"
+          cp "${UNIV_SRC}" "${OUT}/avel-xray-android-${LABEL}-universal.apk"
+
+          APKSIGNER="${ANDROID_HOME}/build-tools/37.0.0/apksigner"
+          for apk in "${OUT}"/*.apk; do
+            echo "==> Verifying signature: ${apk}"
+            CERT_OUT="$("${APKSIGNER}" verify --print-certs "${apk}")"
+            echo "${CERT_OUT}"
+            GOT_FP="$(echo "${CERT_OUT}" | grep -i 'SHA-256 digest:' | head -n 1 | awk '{print toupper($NF)}')"
+            EXPECTED_FP="$(echo "${CERT_SHA256}" | tr -d ':')"
+            if [ "${GOT_FP}" != "${EXPECTED_FP}" ]; then
+              echo "ERROR: Signing cert SHA-256 mismatch on ${apk}: got ${GOT_FP}, expected ${EXPECTED_FP}" >&2
+              exit 1
+            fi
+          done
+
+          READELF="$(find "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" -name llvm-readelf | head -n 1)"
+          TMPDIR="$(mktemp -d)"
+          trap 'rm -rf "${TMPDIR}"' EXIT
+          unzip -q "${OUT}/avel-xray-android-${LABEL}-arm64-v8a.apk" "lib/*.so" -d "${TMPDIR}"
+          python3 - "${READELF}" "${TMPDIR}" <<'PY'
+          import glob, os, re, subprocess, sys
+          readelf, root = sys.argv[1], sys.argv[2]
+          sos = sorted(glob.glob(os.path.join(root, "**", "*.so"), recursive=True))
+          if not sos:
+              sys.exit("ERROR: No .so files found in arm64-v8a release APK")
+          for so in sos:
+              out = subprocess.check_output([readelf, "-lW", so], text=True)
+              loads = [line for line in out.splitlines() if line.strip().startswith("LOAD")]
+              for line in loads:
+                  align = int(re.search(r"0x([0-9a-fA-F]+)\s*$", line).group(1), 16)
+                  if align < 16384:
+                      sys.exit(f"ERROR: {so} align=0x{align:x} (< 0x4000)")
+              print(f"APK OK 16KB: {os.path.relpath(so, root)}")
+          PY
+
+          (cd "${OUT}" && sha256sum *.apk > SHA256SUMS-android.txt && sha256sum -c SHA256SUMS-android.txt)
+          echo "label=${LABEL}" >> "${GITHUB_OUTPUT}"
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release-assets/*.apk
+            release-assets/SHA256SUMS-android.txt
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: avel-xray-android-release-${{ steps.pkg.outputs.label }}
+          path: release-assets/*
+
+      - name: Write release notes
+        if: github.ref_type == 'tag'
+        run: |
+          cat > release-notes.md <<EOF
+          Android release \`${GITHUB_REF_NAME}\` (Kotlin + Jetpack Compose, Xray-core \`v26.11.9\`, \`-tags http2legacy\`).
+
+          ### Downloads
+          - \`avel-xray-android-${GITHUB_REF_NAME}-arm64-v8a.apk\` — modern 64-bit Android phones (recommended)
+          - \`avel-xray-android-${GITHUB_REF_NAME}-armeabi-v7a.apk\` — older 32-bit Android devices
+          - \`avel-xray-android-${GITHUB_REF_NAME}-universal.apk\` — combined fallback APK
+          - \`SHA256SUMS-android.txt\` — SHA-256 checksums
+
+          ### Verification
+          Signing certificate SHA-256 fingerprint:
+          \`${CERT_SHA256}\`
+
+          \`\`\`bash
+          sha256sum -c SHA256SUMS-android.txt --ignore-missing
+          apksigner verify --print-certs avel-xray-android-${GITHUB_REF_NAME}-arm64-v8a.apk
+          gh attestation verify avel-xray-android-${GITHUB_REF_NAME}-arm64-v8a.apk --repo nikolaevichsmor/avel-xray-android
+          \`\`\`
+          EOF
+
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag'
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-notes.md
+          files: |
+            release-assets/*.apk
+            release-assets/SHA256SUMS-android.txt

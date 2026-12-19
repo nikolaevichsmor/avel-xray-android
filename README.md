@@ -52,7 +52,22 @@ Uses a single tunnel backend (`Xray native TUN`, PR `#7130`) with no local SOCKS
 
 - Non-root Android split tunneling cannot hide `tun0`, `/proc/net/route`, or `queryIntentServices("android.net.VpnService")` from apps that inspect system APIs.
 - Only `VLESS` links are supported in `1.0.0` (no VMess, Trojan, Shadowsocks, Hysteria2, or WireGuard yet).
-- GitHub Actions currently builds debug APK artifacts; signed release builds require configuring a release keystore outside this repository.
+
+## Release Verification
+
+Tagged releases (`v*`) are built by `.github/workflows/release.yml`, signed with the project release keystore, checked for 16 KB `.so` alignment and `XTLS/Xray-core#6797`, and accompanied by `SHA256SUMS-android.txt` plus GitHub Build Provenance Attestations.
+
+Signing certificate SHA-256 fingerprint:
+
+```text
+0E:A9:C0:05:CE:77:B0:23:40:38:C9:34:C8:08:1B:66:39:B6:A3:6B:60:1F:B1:5E:30:65:0C:1D:2B:FE:11:22
+```
+
+```bash
+sha256sum -c SHA256SUMS-android.txt --ignore-missing
+apksigner verify --print-certs avel-xray-android-v1.0.0-arm64-v8a.apk
+gh attestation verify avel-xray-android-v1.0.0-arm64-v8a.apk --repo nikolaevichsmor/avel-xray-android
+```
 
 ## Build from Source
 
