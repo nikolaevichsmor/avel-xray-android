@@ -61,12 +61,15 @@ class XrayConfigBuilderTest {
         assertEquals(1400, inbound.getAsJsonObject("settings").get("MTU").asInt)
 
         val rules = root.getAsJsonObject("routing").getAsJsonArray("rules")
-        // Bypass LAN precedes Block QUIC by default.
+        // Default ipv6Mode = BLOCK: LAN (v4+v6) -> IPv6 ::/0 block -> Block QUIC.
         assertEquals("direct", rules[0].asJsonObject.get("outboundTag").asString)
         assertTrue(rules[0].asJsonObject.getAsJsonArray("ip").toString().contains("192.168.0.0/16"))
-        assertEquals("udp", rules[1].asJsonObject.get("network").asString)
-        assertEquals("443", rules[1].asJsonObject.get("port").asString)
+        assertTrue(rules[0].asJsonObject.getAsJsonArray("ip").toString().contains("fe80::/10"))
+        assertEquals("::/0", rules[1].asJsonObject.getAsJsonArray("ip")[0].asString)
         assertEquals("block", rules[1].asJsonObject.get("outboundTag").asString)
+        assertEquals("udp", rules[2].asJsonObject.get("network").asString)
+        assertEquals("443", rules[2].asJsonObject.get("port").asString)
+        assertEquals("block", rules[2].asJsonObject.get("outboundTag").asString)
     }
 
     @Test
@@ -82,13 +85,16 @@ class XrayConfigBuilderTest {
         assertFalse(json.contains("geosite:"))
         val rules = JsonParser.parseString(json).asJsonObject
             .getAsJsonObject("routing").getAsJsonArray("rules")
-        assertEquals(2, rules.size())
-        val ruDomains = rules[0].asJsonObject.getAsJsonArray("domain").toString()
-        assertEquals("direct", rules[0].asJsonObject.get("outboundTag").asString)
+        // Default ipv6Mode = BLOCK: ::/0 block -> Bypass RU -> Proxy.
+        assertEquals(3, rules.size())
+        assertEquals("::/0", rules[0].asJsonObject.getAsJsonArray("ip")[0].asString)
+        assertEquals("block", rules[0].asJsonObject.get("outboundTag").asString)
+        val ruDomains = rules[1].asJsonObject.getAsJsonArray("domain").toString()
+        assertEquals("direct", rules[1].asJsonObject.get("outboundTag").asString)
         assertTrue(ruDomains.contains("domain:ru"))
         assertTrue(ruDomains.contains("domain:xn--p1ai"))
         assertTrue(ruDomains.contains("domain:vk.com"))
-        assertEquals("proxy", rules[1].asJsonObject.get("outboundTag").asString)
+        assertEquals("proxy", rules[2].asJsonObject.get("outboundTag").asString)
     }
 
     @Test
@@ -127,8 +133,8 @@ class XrayConfigBuilderTest {
 
         val rules = root.getAsJsonObject("routing").getAsJsonArray("rules")
         val tags = (0 until rules.size()).map { rules[it].asJsonObject.get("outboundTag").asString }
-        // Block -> LAN -> Direct -> QUIC -> Specific server (node_n2) -> Active server -> Bypass RU -> Proxy
-        assertEquals(listOf("block", "direct", "direct", "block", "node_n2", "proxy", "direct", "proxy"), tags)
+        // Block -> LAN -> IPv6 ::/0 Block -> Direct -> QUIC -> Specific server (node_n2) -> Active server -> Bypass RU -> Proxy
+        assertEquals(listOf("block", "direct", "block", "direct", "block", "node_n2", "proxy", "direct", "proxy"), tags)
         assertFalse(json.contains("off.example.com"))
         assertFalse(json.contains("missing_id"))
     }
@@ -189,11 +195,11 @@ class XrayConfigBuilderTest {
         assertTrue(outboundTags.contains("node_n2"))
 
         val rules = root.getAsJsonObject("routing").getAsJsonArray("rules")
-        // LAN -> mixed domain (direct) -> mixed process (direct) -> QUIC (block) -> app_yt (node_n2) -> Bypass RU -> proxy
+        // LAN -> IPv6 ::/0 block -> mixed domain (direct) -> mixed process (direct) -> QUIC (block) -> app_yt (node_n2) -> Bypass RU -> proxy
         val tags = (0 until rules.size()).map { rules[it].asJsonObject.get("outboundTag").asString }
-        assertEquals(listOf("direct", "direct", "direct", "block", "node_n2", "direct", "proxy"), tags)
+        assertEquals(listOf("direct", "block", "direct", "direct", "block", "node_n2", "direct", "proxy"), tags)
 
-        val ytRule = rules[4].asJsonObject
+        val ytRule = rules[5].asJsonObject
         assertEquals("10325", ytRule.getAsJsonArray("process")[0].asString)
         assertEquals(1, ytRule.getAsJsonArray("process").size())
         assertFalse(ytRule.has("domain"))
@@ -248,10 +254,35 @@ class XrayConfigBuilderTest {
 
     @Test
     fun debugLogBufferRedactsSecrets() {
-        val redacted = DebugLogBuffer.redact("connect https://example.org/sub/abc uuid=11111111-1111-1111-1111-111111111111&pbk=SECRET123")
+        val redacted = DebugLogBuffer.redact(
+            "connect https://example.org/sub/abc uuid=11111111-1111-1111-1111-111111111111&pbk=SECRET123&encryption=mlkem768.SECRETKEY",
+        )
         assertFalse(redacted.contains("example.org"))
         assertFalse(redacted.contains("11111111"))
         assertFalse(redacted.contains("SECRET123"))
+        assertFalse(redacted.contains("SECRETKEY"))
+        assertTrue(redacted.contains("encryption=[redacted]"))
+    }
+
+    @Test
+    fun rawFlowIsPreservedAndMalformedExtraIsIgnored() {
+        val rawNode = xhttpNode.copy(
+            network = "raw",
+            flow = "xtls-rprx-vision",
+            extraJson = "",
+        )
+        val rawJson = XrayConfigBuilder.buildTunnelConfig(rawNode, blockQuic = false, mtu = 1500)
+        assertTrue(rawJson.contains("\"flow\":\"xtls-rprx-vision\""))
+
+        val badExtraNode = xhttpNode.copy(extraJson = "{not-valid-json")
+        val badExtraJson = XrayConfigBuilder.buildTunnelConfig(badExtraNode, blockQuic = false, mtu = 1500)
+        val outbound = JsonParser.parseString(badExtraJson).asJsonObject
+            .getAsJsonArray("outbounds")[0].asJsonObject
+        assertFalse(outbound.getAsJsonObject("streamSettings").getAsJsonObject("xhttpSettings").has("extra"))
+
+        val defaultSettings = AppSettings()
+        assertEquals(Ipv6Mode.BLOCK, defaultSettings.effectiveIpv6Mode)
+        assertTrue(defaultSettings.isAppAutoUpdateCheckEnabled)
     }
 
     @Test

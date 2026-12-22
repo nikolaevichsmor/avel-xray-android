@@ -15,7 +15,7 @@ object DebugLogBuffer {
 
     private val URL_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
     private val UUID_REGEX = Regex("""[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}""")
-    private val SECRET_PARAM_REGEX = Regex("""(pbk|sid|spx|token|key|password)=[^&\s]+""", RegexOption.IGNORE_CASE)
+    private val SECRET_PARAM_REGEX = Regex("""(pbk|sid|spx|token|key|password|encryption)=[^&\s]+""", RegexOption.IGNORE_CASE)
 
     fun record(message: String) {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())

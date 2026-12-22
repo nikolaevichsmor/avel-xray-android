@@ -4,6 +4,7 @@ import android.os.SystemClock
 import io.github.nikolaevichsmor.avel.model.VlessNode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import libv2ray.Libv2ray
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -19,14 +20,21 @@ object CoreProbe {
         port: Int,
         timeoutMs: Int = DEFAULT_TCP_TIMEOUT_MS,
     ): Int? = withContext(Dispatchers.IO) {
+        val bounded = timeoutMs.coerceIn(500, 10_000)
+        val socket = Socket()
         try {
-            Socket().use { socket ->
+            withTimeoutOrNull(bounded + 500L) {
                 val start = SystemClock.elapsedRealtime()
-                socket.connect(InetSocketAddress(host, port), timeoutMs.coerceIn(500, 10_000))
+                socket.connect(InetSocketAddress(host, port), bounded)
                 (SystemClock.elapsedRealtime() - start).toInt().coerceAtLeast(1)
             }
         } catch (_: Exception) {
             null
+        } finally {
+            try {
+                socket.close()
+            } catch (_: Exception) {
+            }
         }
     }
 

@@ -6,16 +6,34 @@ import io.github.nikolaevichsmor.avel.model.AppSettings
 import io.github.nikolaevichsmor.avel.model.AppState
 import io.github.nikolaevichsmor.avel.model.Subscription
 import io.github.nikolaevichsmor.avel.model.VlessNode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 class StateRepository(context: Context) {
     private val store = CryptoStore(context.applicationContext)
     private val gson = Gson()
     private val fileName = "avel_state_v1.enc"
     private val lock = Any()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val writerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val pendingWrite = AtomicReference<AppState?>(null)
+    private val writerScheduled = AtomicBoolean(false)
+
+    @Volatile
+    private var readBlockedOnError = false
+
+    private val _storageLoadError = MutableStateFlow(false)
+    val storageLoadError: StateFlow<Boolean> = _storageLoadError.asStateFlow()
 
     private val _state = MutableStateFlow(loadInternal())
     val state: StateFlow<AppState> = _state.asStateFlow()
@@ -24,24 +42,81 @@ class StateRepository(context: Context) {
 
     private fun loadInternal(): AppState {
         return try {
-            val bytes = store.readEncrypted(fileName) ?: return AppState()
-            val json = String(bytes, Charsets.UTF_8)
-            bytes.fill(0)
-            gson.fromJson(json, AppState::class.java) ?: AppState()
+            val res = store.readEncryptedWithStatus(fileName)
+            when (res.status) {
+                CryptoStore.ReadStatus.MISSING -> {
+                    readBlockedOnError = false
+                    _storageLoadError.value = false
+                    AppState()
+                }
+                CryptoStore.ReadStatus.ERROR -> {
+                    readBlockedOnError = true
+                    _storageLoadError.value = true
+                    AppState()
+                }
+                CryptoStore.ReadStatus.OK -> {
+                    val bytes = res.bytes ?: return AppState()
+                    val json = String(bytes, Charsets.UTF_8)
+                    bytes.fill(0)
+                    val parsed = gson.fromJson(json, AppState::class.java)
+                    if (parsed == null) {
+                        readBlockedOnError = true
+                        _storageLoadError.value = true
+                        AppState()
+                    } else {
+                        readBlockedOnError = false
+                        _storageLoadError.value = false
+                        parsed
+                    }
+                }
+            }
         } catch (_: Exception) {
+            readBlockedOnError = true
+            _storageLoadError.value = true
             AppState()
         }
     }
 
-    private fun saveInternal(next: AppState) {
-        val raw = gson.toJson(next).toByteArray(Charsets.UTF_8)
-        store.writeEncrypted(fileName, raw)
-        _state.value = next
+    private fun schedulePersist(next: AppState) {
+        pendingWrite.set(next)
+        if (!writerScheduled.compareAndSet(false, true)) return
+        writerScope.launch {
+            drainPendingWrites()
+        }
+    }
+
+    private fun drainPendingWrites() {
+        try {
+            while (true) {
+                val snapshot = pendingWrite.getAndSet(null) ?: break
+                if (readBlockedOnError) {
+                    val check = store.readEncryptedWithStatus(fileName)
+                    check.bytes?.fill(0)
+                    if (check.status == CryptoStore.ReadStatus.ERROR) {
+                        // Preserve existing encrypted state on disk until Keystore unlocks cleanly.
+                        continue
+                    }
+                    readBlockedOnError = false
+                    _storageLoadError.value = false
+                }
+                try {
+                    val raw = gson.toJson(snapshot).toByteArray(Charsets.UTF_8)
+                    store.writeEncrypted(fileName, raw)
+                } catch (_: Exception) {
+                }
+            }
+        } finally {
+            writerScheduled.set(false)
+            if (pendingWrite.get() != null && writerScheduled.compareAndSet(false, true)) {
+                writerScope.launch { drainPendingWrites() }
+            }
+        }
     }
 
     fun update(transform: (AppState) -> AppState): AppState = synchronized(lock) {
         val next = transform(_state.value)
-        saveInternal(next)
+        _state.value = next
+        schedulePersist(next)
         next
     }
 

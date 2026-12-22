@@ -122,7 +122,7 @@ enum class Ipv6Mode(val storageKey: String, val label: String) {
 
     companion object {
         fun fromStorage(raw: String?): Ipv6Mode =
-            entries.firstOrNull { it.storageKey == raw } ?: IGNORE
+            entries.firstOrNull { it.storageKey == raw } ?: BLOCK
     }
 }
 
@@ -194,6 +194,10 @@ data class AppSettings(
     val reconnectOnNetworkChange: Boolean? = null,
     // Diagnostics
     val debugLogEnabled: Boolean? = null,
+    // App updates
+    val appAutoUpdateCheck: Boolean? = null,
+    val lastAppUpdateCheckEpochSec: Long? = null,
+    val skippedUpdateVersionCode: Int? = null,
 ) {
     val isBypassLanEnabled: Boolean get() = bypassLan ?: true
     val isBypassRuEnabled: Boolean get() = bypassRu ?: (routingMode == RoutingMode.BYPASS_RU.storageKey)
@@ -218,6 +222,9 @@ data class AppSettings(
     val effectiveTcpPingTimeoutMs: Int get() = (tcpPingTimeoutMs ?: 2500).coerceIn(500, 10_000)
     val isReconnectOnNetworkChange: Boolean get() = reconnectOnNetworkChange ?: false
     val isDebugLogEnabled: Boolean get() = debugLogEnabled ?: false
+    val isAppAutoUpdateCheckEnabled: Boolean get() = appAutoUpdateCheck ?: true
+    val effectiveLastAppUpdateCheckEpochSec: Long get() = lastAppUpdateCheckEpochSec ?: 0L
+    val effectiveSkippedUpdateVersionCode: Int get() = skippedUpdateVersionCode ?: 0
 
     fun effectiveCustomRules(): List<CustomRouteRule> {
         if (customRules != null) return customRules

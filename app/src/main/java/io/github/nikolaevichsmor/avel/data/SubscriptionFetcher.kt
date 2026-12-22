@@ -12,7 +12,8 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Base64
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 data class SubscriptionFetchResult(
     val nodes: List<VlessNode>,
@@ -72,14 +73,19 @@ object SubscriptionFetcher {
                 try {
                     val code = conn.responseCode
                     if (code in listOf(301, 302, 303, 307, 308)) {
-                        val loc = conn.getHeaderField("Location").orEmpty()
-                        if (!loc.startsWith("https://", ignoreCase = true)) {
+                        val loc = conn.getHeaderField("Location").orEmpty().trim()
+                        val resolved = try {
+                            URL(URL(currentUrl), loc).toString()
+                        } catch (_: Exception) {
+                            ""
+                        }
+                        if (!resolved.startsWith("https://", ignoreCase = true)) {
                             return@withContext SubscriptionFetchResult(emptyList(), sub, "Blocked redirect to non-HTTPS URL")
                         }
                         if (redirects++ >= MAX_REDIRECTS) {
                             return@withContext SubscriptionFetchResult(emptyList(), sub, "Too many redirects")
                         }
-                        currentUrl = loc
+                        currentUrl = resolved
                         continue
                     }
                     if (code == HttpURLConnection.HTTP_NOT_MODIFIED) {
@@ -113,20 +119,18 @@ object SubscriptionFetcher {
         }
     }
 
+    @OptIn(ExperimentalEncodingApi::class)
     internal fun decodeSubscriptionBody(body: String): String {
         val trimmed = body.trim()
         if (trimmed.contains("vless://", ignoreCase = true)) return trimmed
         val compact = trimmed.replace("\r", "").replace("\n", "").replace(" ", "")
         return try {
-            val padded = when (compact.length % 4) {
-                2 -> "$compact=="
-                3 -> "$compact="
-                else -> compact
-            }
+            val std = Base64.Default.withPadding(Base64.PaddingOption.PRESENT_OPTIONAL)
+            val urlSafe = Base64.UrlSafe.withPadding(Base64.PaddingOption.PRESENT_OPTIONAL)
             val bytes = try {
-                Base64.getDecoder().decode(padded)
+                std.decode(compact)
             } catch (_: IllegalArgumentException) {
-                Base64.getUrlDecoder().decode(padded)
+                urlSafe.decode(compact)
             }
             String(bytes, Charsets.UTF_8)
         } catch (_: Exception) {
@@ -134,6 +138,7 @@ object SubscriptionFetcher {
         }
     }
 
+    @OptIn(ExperimentalEncodingApi::class)
     internal fun parseHeaders(sub: Subscription, headers: Map<String, List<String>>): Subscription {
         fun header(name: String): String? =
             headers.entries.firstOrNull { entry ->
@@ -144,7 +149,8 @@ object SubscriptionFetcher {
         val titleRaw = header("profile-title").orEmpty()
         val title = if (titleRaw.startsWith("base64:", ignoreCase = true)) {
             try {
-                String(Base64.getDecoder().decode(titleRaw.substring(7).trim()), Charsets.UTF_8)
+                val b64 = Base64.Default.withPadding(Base64.PaddingOption.PRESENT_OPTIONAL)
+                String(b64.decode(titleRaw.substring(7).trim()), Charsets.UTF_8)
             } catch (_: Exception) {
                 sub.title
             }

@@ -178,7 +178,7 @@ object XrayConfigBuilder {
         customRules: List<CustomRouteRule> = emptyList(),
         allNodes: List<VlessNode> = emptyList(),
         appUids: Map<String, Int> = emptyMap(),
-        ipv6Mode: Ipv6Mode = Ipv6Mode.IGNORE,
+        ipv6Mode: Ipv6Mode = Ipv6Mode.BLOCK,
         domainStrategy: DomainStrategyMode = DomainStrategyMode.AS_IS,
         effectiveDns: String = DEFAULT_DNS,
         splitRuDns: Boolean = false,
@@ -312,7 +312,7 @@ object XrayConfigBuilder {
                         add(JsonObject().apply {
                             addProperty("id", node.uuid)
                             addProperty("encryption", node.encryption.ifBlank { "none" })
-                            if (node.network == "tcp" && node.flow.isNotBlank()) {
+                            if ((node.network == "tcp" || node.network == "raw") && node.flow.isNotBlank()) {
                                 addProperty("flow", node.flow)
                             }
                         })
@@ -352,8 +352,11 @@ object XrayConfigBuilder {
                 if (node.host.isNotBlank()) addProperty("host", node.host)
                 addProperty("mode", node.mode.ifBlank { "auto" })
                 if (node.extraJson.isNotBlank()) {
-                    val extraObj = JsonParser.parseString(node.extraJson).asJsonObject
-                    add("extra", extraObj)
+                    try {
+                        val el = JsonParser.parseString(node.extraJson)
+                        if (el.isJsonObject) add("extra", el.asJsonObject)
+                    } catch (_: Exception) {
+                    }
                 }
             })
         }

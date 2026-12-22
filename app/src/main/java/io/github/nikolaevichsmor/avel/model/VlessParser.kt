@@ -5,6 +5,20 @@ import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 
 object VlessParser {
+    private val SUPPORTED_NETWORKS = setOf("tcp", "xhttp")
+
+    fun unsupportedTransport(raw: String): String? {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("vless://", ignoreCase = true)) return null
+        val rest = trimmed.substring(8)
+        val withoutFragment = rest.substringBefore('#')
+        val qIdx = withoutFragment.indexOf('?')
+        if (qIdx < 0) return null
+        val params = parseQuery(withoutFragment.substring(qIdx + 1))
+        val rawNet = (params["type"] ?: "tcp").lowercase()
+        val normalized = if (rawNet == "raw") "tcp" else rawNet
+        return if (normalized !in SUPPORTED_NETWORKS) rawNet else null
+    }
 
     fun parseUri(raw: String, sourceSubId: String? = null): VlessNode? {
         val trimmed = raw.trim()
@@ -29,7 +43,9 @@ object VlessParser {
         if (host.isEmpty() || port !in 1..65535) return null
 
         val params = parseQuery(query)
-        val network = (params["type"] ?: "tcp").lowercase()
+        val rawNet = (params["type"] ?: "tcp").lowercase()
+        val network = if (rawNet == "raw") "tcp" else rawNet
+        if (network !in SUPPORTED_NETWORKS) return null
         val security = (params["security"] ?: "none").lowercase()
         val encryption = params["encryption"]?.ifBlank { "none" } ?: "none"
         val flow = if (network == "tcp") params["flow"].orEmpty() else ""
@@ -50,7 +66,18 @@ object VlessParser {
         }
 
         val name = fragment.ifBlank { "$host:$port" }
-        val id = stableId(sourceSubId, uuid, host, port, network, security, params["sni"].orEmpty(), params["path"].orEmpty())
+        val id = stableId(
+            subId = sourceSubId,
+            uuid = uuid,
+            host = host,
+            port = port,
+            network = network,
+            security = security,
+            sni = params["sni"].orEmpty(),
+            path = params["path"].orEmpty(),
+            headerHost = params["host"].orEmpty(),
+            mode = params["mode"].orEmpty(),
+        )
 
         return VlessNode(
             id = id,
@@ -154,8 +181,10 @@ object VlessParser {
         security: String,
         sni: String,
         path: String,
+        headerHost: String,
+        mode: String,
     ): String {
-        val raw = listOf(subId.orEmpty(), uuid, host, port.toString(), network, security, sni, path).joinToString("|")
+        val raw = listOf(subId.orEmpty(), uuid, host, port.toString(), network, security, sni, path, headerHost, mode).joinToString("|")
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return digest.take(8).joinToString("") { "%02x".format(it) }
     }

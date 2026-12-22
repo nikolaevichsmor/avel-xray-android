@@ -63,4 +63,34 @@ class VlessParserTest {
         assertNull(VlessParser.parseUri("vless://@example.com:443"))
         assertNull(VlessParser.parseUri("vless://id@example.com:99999"))
     }
+
+    @Test
+    fun normalizesRawRejectsUnsupportedTransportAndDistinguishesHostAndMode() {
+        val rawUri = "vless://22222222-2222-2222-2222-222222222222@portal.example.org:443" +
+            "?type=raw&security=reality&pbk=testPbk&fp=firefox&sni=portal.example.org" +
+            "&sid=201d0d29&flow=xtls-rprx-vision#RawNode"
+        val rawNode = VlessParser.parseUri(rawUri)!!
+        assertEquals("tcp", rawNode.network)
+        assertEquals("xtls-rprx-vision", rawNode.flow)
+
+        val wsUri = "vless://22222222-2222-2222-2222-222222222222@ws.example.org:443" +
+            "?type=ws&security=tls&path=%2Fws#WsNode"
+        assertNull(VlessParser.parseUri(wsUri))
+        assertEquals("ws", VlessParser.unsupportedTransport(wsUri))
+
+        val cdnA = VlessParser.parseUri(
+            "vless://33333333-3333-3333-3333-333333333333@1.2.3.4:443" +
+                "?type=xhttp&security=tls&sni=edge.example.cloud&host=a.example.org&path=%2Fsync&mode=packet-up#A",
+        )!!
+        val cdnB = VlessParser.parseUri(
+            "vless://33333333-3333-3333-3333-333333333333@1.2.3.4:443" +
+                "?type=xhttp&security=tls&sni=edge.example.cloud&host=b.example.org&path=%2Fsync&mode=packet-up#B",
+        )!!
+        val cdnC = VlessParser.parseUri(
+            "vless://33333333-3333-3333-3333-333333333333@1.2.3.4:443" +
+                "?type=xhttp&security=tls&sni=edge.example.cloud&host=a.example.org&path=%2Fsync&mode=auto#C",
+        )!!
+        assertTrue(cdnA.id != cdnB.id)
+        assertTrue(cdnA.id != cdnC.id)
+    }
 }

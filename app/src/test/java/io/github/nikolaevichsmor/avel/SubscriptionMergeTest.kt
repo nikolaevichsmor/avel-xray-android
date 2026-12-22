@@ -2,12 +2,16 @@ package io.github.nikolaevichsmor.avel
 
 import io.github.nikolaevichsmor.avel.data.SubscriptionFetcher
 import io.github.nikolaevichsmor.avel.data.SubscriptionMerger
+import io.github.nikolaevichsmor.avel.model.AppSettings
 import io.github.nikolaevichsmor.avel.model.AppState
+import io.github.nikolaevichsmor.avel.model.CustomRouteRule
 import io.github.nikolaevichsmor.avel.model.Subscription
 import io.github.nikolaevichsmor.avel.model.VlessNode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 class SubscriptionMergeTest {
 
@@ -77,5 +81,50 @@ class SubscriptionMergeTest {
         )
         val merged = SubscriptionMerger.merge(state, updated, listOf(node("n1", "sub_1")))
         assertTrue(merged.nodes.first().lastRealPingFailed)
+    }
+
+    @Test
+    fun remapsSelectedNodeAndCustomRulesByUniqueNameOnMigration() {
+        val sub = Subscription(id = "sub_1", url = "https://example.org/sub")
+        val oldAl = node("old_al", "sub_1").copy(name = "Tirana, Albania", address = "1.1.1.1")
+        val oldMd = node("old_md", "sub_1").copy(name = "Chisinau, Moldova", address = "2.2.2.2")
+        val newAl = node("new_al", "sub_1").copy(name = "Tirana, Albania", address = "portal.example.org")
+        val newMd = node("new_md", "sub_1").copy(name = "Chisinau, Moldova", address = "md.example.org")
+
+        val state = AppState(
+            nodes = listOf(oldAl, oldMd),
+            subscriptions = listOf(sub),
+            selectedNodeId = "old_md",
+            settings = AppSettings(
+                customRules = listOf(
+                    CustomRouteRule(
+                        id = "r_yt",
+                        pattern = "youtube.com",
+                        target = CustomRouteRule.nodeTarget("old_al"),
+                    ),
+                ),
+            ),
+        )
+        val merged = SubscriptionMerger.merge(state, sub, listOf(newAl, newMd))
+        assertEquals("new_md", merged.selectedNodeId)
+        assertEquals(
+            CustomRouteRule.nodeTarget("new_al"),
+            merged.settings.customRules!!.first().target,
+        )
+    }
+
+    @OptIn(ExperimentalEncodingApi::class)
+    @Test
+    fun decodesUnpaddedStandardAndUrlSafeBase64AndProfileTitle() {
+        val sample = "vless://11111111-1111-1111-1111-111111111111@example.org:443?type=tcp&security=none#Node"
+        val stdNoPad = Base64.Default.withPadding(Base64.PaddingOption.ABSENT).encode(sample.toByteArray())
+        val urlSafeNoPad = Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT).encode(sample.toByteArray())
+        assertEquals(sample, SubscriptionFetcher.decodeSubscriptionBody(stdNoPad))
+        assertEquals(sample, SubscriptionFetcher.decodeSubscriptionBody(urlSafeNoPad))
+
+        val encodedTitle = Base64.Default.encode("My Profile".toByteArray(Charsets.UTF_8))
+        val sub = Subscription(id = "sub_1", url = "https://example.org/sub")
+        val updated = SubscriptionFetcher.parseHeaders(sub, mapOf("Profile-Title" to listOf("base64:$encodedTitle")))
+        assertEquals("My Profile", updated.title)
     }
 }
