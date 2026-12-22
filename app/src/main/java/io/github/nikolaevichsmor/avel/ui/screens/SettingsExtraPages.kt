@@ -25,8 +25,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -40,6 +42,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -63,8 +66,11 @@ import io.github.nikolaevichsmor.avel.ui.components.AvelCollapsingTopBar
 import io.github.nikolaevichsmor.avel.ui.components.AvelSettingsGroupHeader
 import io.github.nikolaevichsmor.avel.ui.components.AvelSettingsRow
 import io.github.nikolaevichsmor.avel.ui.components.avelGroupRowColor
+import io.github.nikolaevichsmor.avel.update.AppUpdateInfo
+import io.github.nikolaevichsmor.avel.update.UpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -232,6 +238,7 @@ internal fun BackupDiagnosticsPage(
     rssMb: Double?,
     pssMb: Double?,
     diagNote: String?,
+    storageLoadError: Boolean,
     showReconnect: Boolean,
     onBack: () -> Unit,
     onReconnect: () -> Unit,
@@ -270,6 +277,23 @@ internal fun BackupDiagnosticsPage(
             if (showReconnect) {
                 item(key = "reconnect_banner") {
                     ReconnectBanner(onReconnect = onReconnect)
+                    Spacer(Modifier.height(12.dp))
+                }
+            }
+            if (storageLoadError) {
+                item(key = "storage_error_banner") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.errorContainer,
+                    ) {
+                        Text(
+                            text = "Encrypted state could not be unlocked by Android Keystore. The existing file on disk was preserved.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onErrorContainer,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                 }
             }
@@ -364,7 +388,7 @@ internal fun DebugLogPage(
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
-    var reloadTick by remember { mutableStateOf(0) }
+    var reloadTick by remember { mutableIntStateOf(0) }
     var text by remember { mutableStateOf("Loading…") }
     var statusText by remember { mutableStateOf("") }
     var cleared by remember { mutableStateOf(false) }
@@ -694,4 +718,206 @@ internal fun formatSubInterval(hours: Int): String = when (hours) {
 internal fun copyToClipboard(context: Context, label: String, text: String) {
     val cm = context.getSystemService(ClipboardManager::class.java) ?: return
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun UpdatesSettingsPage(
+    settings: AppSettings,
+    updateState: UpdateState,
+    onBack: () -> Unit,
+    onSetAutoCheck: (Boolean) -> Unit,
+    onCheckNow: () -> Unit,
+    onStartUpdate: (AppUpdateInfo) -> Unit,
+    onCancelUpdate: () -> Unit,
+    onInstallUpdate: (String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val listState = rememberLazyListState()
+    val canScroll = listState.canScrollForward || listState.canScrollBackward
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(canScroll = { canScroll })
+
+    val isBusy = updateState is UpdateState.Checking ||
+        updateState is UpdateState.Downloading ||
+        updateState is UpdateState.Verifying
+
+    val statusSubtitle = when (updateState) {
+        UpdateState.Idle -> "Current: ${BuildConfig.VERSION_NAME}"
+        is UpdateState.Checking -> "Checking GitHub Releases…"
+        is UpdateState.UpToDate -> "Up to date (${BuildConfig.VERSION_NAME})"
+        is UpdateState.Available -> "Update ${updateState.info.versionName} available"
+        is UpdateState.Downloading -> "Downloading ${updateState.info.versionName}…"
+        is UpdateState.Verifying -> "Verifying package…"
+        is UpdateState.ReadyToInstall -> "Update ${updateState.info.versionName} ready to install"
+        is UpdateState.Error -> "Check failed: ${updateState.message}"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(scrollBehavior.nestedScrollConnection),
+    ) {
+        AvelCollapsingTopBar(
+            title = "App updates",
+            scrollBehavior = scrollBehavior,
+            canScroll = canScroll,
+            navigationIcon = { BackIconButton(onBack) },
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+        ) {
+            item(key = "grp_app_updates") {
+                AvelSettingsGroupHeader("Updates")
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AvelSettingsRow(
+                        title = "Check automatically",
+                        subtitle = "Check GitHub Releases once a day on launch",
+                        isFirst = true,
+                        isLast = false,
+                        elevated = true,
+                        checked = settings.isAppAutoUpdateCheckEnabled,
+                        onClick = { onSetAutoCheck(!settings.isAppAutoUpdateCheckEnabled) },
+                    )
+                    AvelSettingsRow(
+                        title = "Check for updates",
+                        subtitle = statusSubtitle,
+                        isFirst = false,
+                        isLast = true,
+                        elevated = true,
+                        tabularSubtitle = true,
+                        enabled = !isBusy,
+                        showChevron = !isBusy,
+                        onClick = onCheckNow,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+            }
+
+            if (updateState is UpdateState.Available ||
+                updateState is UpdateState.Downloading ||
+                updateState is UpdateState.Verifying ||
+                updateState is UpdateState.ReadyToInstall
+            ) {
+                item(key = "update_action_card") {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = colors.secondaryContainer,
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            when (updateState) {
+                                is UpdateState.Available -> {
+                                    Text(
+                                        text = "Avel ${updateState.info.versionName}",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.onSecondaryContainer,
+                                    )
+                                    if (updateState.info.notes.isNotBlank()) {
+                                        Text(
+                                            text = updateState.info.notes,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSecondaryContainer.copy(alpha = 0.85f),
+                                        )
+                                    }
+                                    Button(
+                                        onClick = { onStartUpdate(updateState.info) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Download and verify")
+                                    }
+                                }
+                                is UpdateState.Downloading -> {
+                                    val progress = if (updateState.totalBytes > 0L) {
+                                        (updateState.downloadedBytes.toFloat() / updateState.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                    } else {
+                                        null
+                                    }
+                                    val sizeText = if (updateState.totalBytes > 0L) {
+                                        "${formatUpdateBytes(updateState.downloadedBytes)} / ${formatUpdateBytes(updateState.totalBytes)}"
+                                    } else {
+                                        formatUpdateBytes(updateState.downloadedBytes)
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "Downloading ${updateState.info.versionName}…",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.onSecondaryContainer,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = sizeText,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                            color = colors.onSecondaryContainer.copy(alpha = 0.85f),
+                                        )
+                                    }
+                                    if (progress != null) {
+                                        LinearProgressIndicator(
+                                            progress = { progress },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.End,
+                                    ) {
+                                        TextButton(onClick = onCancelUpdate) {
+                                            Text("Cancel", color = colors.onSecondaryContainer)
+                                        }
+                                    }
+                                }
+                                is UpdateState.Verifying -> {
+                                    Text(
+                                        text = "Verifying SHA-256 and signature…",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSecondaryContainer,
+                                    )
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                                is UpdateState.ReadyToInstall -> {
+                                    Text(
+                                        text = "Avel ${updateState.info.versionName} verified",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = colors.onSecondaryContainer,
+                                    )
+                                    Button(
+                                        onClick = { onInstallUpdate(updateState.apkPath) },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Text("Install update")
+                                    }
+                                }
+                                else -> Unit
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                }
+            }
+
+            item(key = "updates_note") {
+                Text(
+                    text = "Updates are downloaded from GitHub Releases and verified by SHA-256 and signing certificate before install.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun formatUpdateBytes(bytes: Long): String = when {
+    bytes >= 1_048_576L -> String.format(Locale.US, "%.1f MB", bytes / 1_048_576.0)
+    bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024.0)
+    else -> "$bytes B"
 }

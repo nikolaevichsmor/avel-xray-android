@@ -106,6 +106,8 @@ import io.github.nikolaevichsmor.avel.ui.components.AvelSettingsRow
 import io.github.nikolaevichsmor.avel.ui.components.ExpressiveSwitch
 import io.github.nikolaevichsmor.avel.ui.components.avelGroupRowColor
 import io.github.nikolaevichsmor.avel.ui.components.segmentedGroupShape
+import io.github.nikolaevichsmor.avel.update.AppUpdateInfo
+import io.github.nikolaevichsmor.avel.update.UpdateState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -120,6 +122,7 @@ private enum class SettingsPage(val depth: Int) {
     NETWORK(1),
     PING(1),
     ABOUT(1),
+    UPDATES(1),
     CUSTOM_RULES(2),
     PER_APP_PROXY(2),
     DEBUG_LOG(2),
@@ -132,6 +135,8 @@ fun SettingsScreen(
     state: AppState,
     tunnel: TunnelSnapshot,
     needsReconnect: Boolean,
+    storageLoadError: Boolean,
+    updateState: UpdateState,
     rssMb: Double?,
     pssMb: Double?,
     coreVersion: String,
@@ -164,6 +169,11 @@ fun SettingsScreen(
     onSetDebugLogEnabled: (Boolean) -> Unit,
     onClearDebugLog: () -> Unit,
     onBuildDiagnostics: () -> String,
+    onSetAppAutoUpdateCheck: (Boolean) -> Unit,
+    onCheckAppUpdate: () -> Unit,
+    onStartUpdate: (AppUpdateInfo) -> Unit,
+    onCancelUpdate: () -> Unit,
+    onInstallUpdate: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -271,6 +281,7 @@ fun SettingsScreen(
                 SettingsPage.HUB -> SettingsHubPage(
                     settings = settings,
                     enabledCustomCount = enabledCustomCount,
+                    updateState = updateState,
                     pssMb = pssMb,
                     showReconnect = needsReconnect && tunnelActive,
                     onReconnect = onReconnect,
@@ -379,6 +390,7 @@ fun SettingsScreen(
                     rssMb = rssMb,
                     pssMb = pssMb,
                     diagNote = diagNote,
+                    storageLoadError = storageLoadError,
                     showReconnect = needsReconnect && tunnelActive,
                     onBack = { page = SettingsPage.HUB },
                     onReconnect = onReconnect,
@@ -396,6 +408,17 @@ fun SettingsScreen(
                         } catch (_: Exception) {
                         }
                     },
+                )
+
+                SettingsPage.UPDATES -> UpdatesSettingsPage(
+                    settings = settings,
+                    updateState = updateState,
+                    onBack = { page = SettingsPage.HUB },
+                    onSetAutoCheck = onSetAppAutoUpdateCheck,
+                    onCheckNow = onCheckAppUpdate,
+                    onStartUpdate = onStartUpdate,
+                    onCancelUpdate = onCancelUpdate,
+                    onInstallUpdate = onInstallUpdate,
                 )
 
                 SettingsPage.DEBUG_LOG -> DebugLogPage(
@@ -569,6 +592,7 @@ fun SettingsScreen(
 private fun SettingsHubPage(
     settings: AppSettings,
     enabledCustomCount: Int,
+    updateState: UpdateState,
     pssMb: Double?,
     showReconnect: Boolean,
     onReconnect: () -> Unit,
@@ -659,17 +683,35 @@ private fun SettingsHubPage(
             }
             item(key = "grp_system") {
                 AvelSettingsGroupHeader("System")
-                AvelSettingsRow(
-                    title = "Diagnostics",
-                    subtitle = pssMb?.let { "Avel ${BuildConfig.VERSION_NAME} · ${"%.1f".format(it)} MB PSS" }
-                        ?: "Avel ${BuildConfig.VERSION_NAME} · Native TUN",
-                    iconRes = R.drawable.ic_info,
-                    isFirst = true,
-                    isLast = true,
-                    tabularSubtitle = true,
-                    showChevron = true,
-                    onClick = { onOpen(SettingsPage.ABOUT) },
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    AvelSettingsRow(
+                        title = "Diagnostics",
+                        subtitle = pssMb?.let { "Avel ${BuildConfig.VERSION_NAME} · ${"%.1f".format(it)} MB PSS" }
+                            ?: "Avel ${BuildConfig.VERSION_NAME} · Native TUN",
+                        iconRes = R.drawable.ic_info,
+                        isFirst = true,
+                        isLast = false,
+                        tabularSubtitle = true,
+                        showChevron = true,
+                        onClick = { onOpen(SettingsPage.ABOUT) },
+                    )
+                    AvelSettingsRow(
+                        title = "App updates",
+                        subtitle = when (updateState) {
+                            is UpdateState.Available -> "Update ${updateState.info.versionName} available"
+                            is UpdateState.Downloading -> "Downloading ${updateState.info.versionName}…"
+                            is UpdateState.Verifying -> "Verifying package…"
+                            is UpdateState.ReadyToInstall -> "Update ${updateState.info.versionName} ready"
+                            else -> "Version ${BuildConfig.VERSION_NAME}"
+                        },
+                        iconRes = R.drawable.ic_refresh,
+                        isFirst = false,
+                        isLast = true,
+                        tabularSubtitle = true,
+                        showChevron = true,
+                        onClick = { onOpen(SettingsPage.UPDATES) },
+                    )
+                }
             }
         }
     }

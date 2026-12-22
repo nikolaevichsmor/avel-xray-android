@@ -37,6 +37,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -88,6 +89,8 @@ import io.github.nikolaevichsmor.avel.ui.components.AvelCollapsingTopBar
 import io.github.nikolaevichsmor.avel.ui.components.avelGroupRowColor
 import io.github.nikolaevichsmor.avel.ui.components.segmentedGroupShape
 import io.github.nikolaevichsmor.avel.ui.theme.LocalAvelStatusColors
+import io.github.nikolaevichsmor.avel.update.AppUpdateInfo
+import io.github.nikolaevichsmor.avel.update.UpdateState
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -101,10 +104,15 @@ fun HomeScreen(
     tunnel: TunnelSnapshot,
     sessionSeconds: Long,
     liveTraffic: LiveTraffic,
+    updateState: UpdateState,
     onConnect: () -> Unit,
     onDisconnect: () -> Unit,
     onSelectAndSwitch: (String) -> Unit,
     onOpenServersTab: () -> Unit,
+    onStartUpdate: (AppUpdateInfo) -> Unit,
+    onCancelUpdate: () -> Unit,
+    onSkipUpdate: (Int) -> Unit,
+    onInstallUpdate: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -426,6 +434,19 @@ fun HomeScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
+        } else if (updateState is UpdateState.Available ||
+            updateState is UpdateState.Downloading ||
+            updateState is UpdateState.Verifying ||
+            updateState is UpdateState.ReadyToInstall
+        ) {
+            HomeUpdateBanner(
+                updateState = updateState,
+                onStartUpdate = onStartUpdate,
+                onCancelUpdate = onCancelUpdate,
+                onSkipUpdate = onSkipUpdate,
+                onInstallUpdate = onInstallUpdate,
+            )
+            Spacer(Modifier.height(12.dp))
         } else if (daysLeft != null && daysLeft <= 3) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -726,4 +747,132 @@ private fun formatDuration(totalSeconds: Long): String {
     val m = (totalSeconds % 3600L) / 60L
     val s = totalSeconds % 60L
     return String.format(Locale.US, "%02d:%02d:%02d", h, m, s)
+}
+
+@Composable
+private fun HomeUpdateBanner(
+    updateState: UpdateState,
+    onStartUpdate: (AppUpdateInfo) -> Unit,
+    onCancelUpdate: () -> Unit,
+    onSkipUpdate: (Int) -> Unit,
+    onInstallUpdate: (String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.secondaryContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            when (updateState) {
+                is UpdateState.Available -> {
+                    Text(
+                        text = "Update ${updateState.info.versionName} available",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSecondaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (updateState.info.notes.isNotBlank()) {
+                        Text(
+                            text = updateState.info.notes,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSecondaryContainer.copy(alpha = 0.85f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { onSkipUpdate(updateState.info.versionCode) }) {
+                            Text("Later", color = colors.onSecondaryContainer)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = { onStartUpdate(updateState.info) }) {
+                            Text("Update", color = colors.onSecondaryContainer)
+                        }
+                    }
+                }
+                is UpdateState.Downloading -> {
+                    val progress = if (updateState.totalBytes > 0L) {
+                        (updateState.downloadedBytes.toFloat() / updateState.totalBytes.toFloat()).coerceIn(0f, 1f)
+                    } else {
+                        null
+                    }
+                    val sizeLabel = if (updateState.totalBytes > 0L) {
+                        "${formatBytes(updateState.downloadedBytes)} / ${formatBytes(updateState.totalBytes)}"
+                    } else {
+                        formatBytes(updateState.downloadedBytes)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Downloading ${updateState.info.versionName}…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = sizeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = colors.onSecondaryContainer.copy(alpha = 0.85f),
+                            maxLines = 1,
+                        )
+                    }
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { progress },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onCancelUpdate) {
+                            Text("Cancel", color = colors.onSecondaryContainer)
+                        }
+                    }
+                }
+                is UpdateState.Verifying -> {
+                    Text(
+                        text = "Verifying package…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSecondaryContainer,
+                    )
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+                is UpdateState.ReadyToInstall -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "Update ${updateState.info.versionName} ready",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        TextButton(onClick = { onInstallUpdate(updateState.apkPath) }) {
+                            Text("Install", color = colors.onSecondaryContainer)
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+    }
 }

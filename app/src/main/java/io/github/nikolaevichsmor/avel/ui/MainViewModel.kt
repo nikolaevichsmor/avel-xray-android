@@ -18,6 +18,8 @@ import io.github.nikolaevichsmor.avel.core.XrayConfigBuilder
 import io.github.nikolaevichsmor.avel.data.SubscriptionFetcher
 import io.github.nikolaevichsmor.avel.model.AppState
 import io.github.nikolaevichsmor.avel.model.CustomRouteRule
+import io.github.nikolaevichsmor.avel.model.DeepLinkParser
+import io.github.nikolaevichsmor.avel.model.DeepLinkTarget
 import io.github.nikolaevichsmor.avel.model.DomainStrategyMode
 import io.github.nikolaevichsmor.avel.model.Ipv6Mode
 import io.github.nikolaevichsmor.avel.model.PerAppMode
@@ -25,6 +27,10 @@ import io.github.nikolaevichsmor.avel.model.Subscription
 import io.github.nikolaevichsmor.avel.model.ThemeMode
 import io.github.nikolaevichsmor.avel.model.VlessNode
 import io.github.nikolaevichsmor.avel.model.VlessParser
+import io.github.nikolaevichsmor.avel.update.AppUpdateInfo
+import io.github.nikolaevichsmor.avel.update.AppUpdateManager
+import io.github.nikolaevichsmor.avel.update.UpdateCheckResult
+import io.github.nikolaevichsmor.avel.update.UpdateState
 import java.util.UUID
 import io.github.nikolaevichsmor.avel.service.AvelVpnService
 import io.github.nikolaevichsmor.avel.service.TunnelPhase
@@ -87,6 +93,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _needsReconnect = MutableStateFlow(false)
     val needsReconnect: StateFlow<Boolean> = _needsReconnect.asStateFlow()
 
+    val storageLoadError: StateFlow<Boolean> = repo.storageLoadError
+
+    private val _updateState = MutableStateFlow<UpdateState>(UpdateState.Idle)
+    val updateState: StateFlow<UpdateState> = _updateState.asStateFlow()
+
+    private val _pendingDeepLink = MutableStateFlow<DeepLinkTarget?>(null)
+    val pendingDeepLink: StateFlow<DeepLinkTarget?> = _pendingDeepLink.asStateFlow()
+
     private var trafficSessionStartMs: Long? = null
     private var trafficBaseRx = 0L
     private var trafficBaseTx = 0L
@@ -96,6 +110,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var pingAllJob: Job? = null
     private var findBestJob: Job? = null
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
+    private var lastAutoSubAttemptMs = 0L
+    private var lastAutoUpdateErrorMs = 0L
 
     val coreVersion: String by lazy {
         try {
@@ -139,7 +157,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun stopVpn() {
         _needsReconnect.value = false
         val intent = Intent(app, AvelVpnService::class.java).setAction(AvelVpnService.ACTION_STOP)
-        app.startService(intent)
+        try {
+            app.startService(intent)
+        } catch (_: Exception) {
+        }
     }
 
     fun reportVpnPermissionDenied() {
@@ -191,12 +212,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val node = VlessParser.parseUri(clean)
         if (node == null) {
-            _statusNote.value = "Expected a vless:// link or https:// subscription URL"
+            val badTransport = VlessParser.unsupportedTransport(clean)
+            _statusNote.value = if (badTransport != null) {
+                "Transport '$badTransport' is not supported yet (VLESS TCP/XHTTP only)"
+            } else {
+                "Expected a vless:// link or https:// subscription URL"
+            }
             return false
         }
         repo.addManualNode(node)
         _statusNote.value = "Added: ${node.name}"
         return true
+    }
+
+    fun handleIncomingDeepLink(rawUri: String?) {
+        if (rawUri.isNullOrBlank()) return
+        val parsed = DeepLinkParser.parse(rawUri)
+        if (parsed == null) {
+            _statusNote.value = "Unsupported or invalid avel:// link"
+            return
+        }
+        _pendingDeepLink.value = parsed
+    }
+
+    fun confirmPendingDeepLink(sendHwid: Boolean): Boolean {
+        val target = _pendingDeepLink.value ?: return false
+        _pendingDeepLink.value = null
+        return when (target) {
+            is DeepLinkTarget.SubscriptionUrl -> addSmartInput(target.url, sendHwid = sendHwid)
+            is DeepLinkTarget.VlessLink -> addSmartInput(target.rawUri, sendHwid = false)
+        }
+    }
+
+    fun dismissPendingDeepLink() {
+        _pendingDeepLink.value = null
     }
 
     fun clearStatusNote() {
@@ -623,6 +672,107 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return sb.toString().trimEnd()
     }
 
+    fun maybeCheckAppUpdate() {
+        val s = repo.current.settings
+        if (!s.isAppAutoUpdateCheckEnabled) return
+        if (updateCheckJob?.isActive == true || updateDownloadJob?.isActive == true) return
+        val cur = _updateState.value
+        if (cur is UpdateState.Available || cur is UpdateState.Downloading ||
+            cur is UpdateState.Verifying || cur is UpdateState.ReadyToInstall
+        ) {
+            return
+        }
+        val nowSec = System.currentTimeMillis() / 1000L
+        if (nowSec - s.effectiveLastAppUpdateCheckEpochSec < 86_400L) return
+        val nowMs = SystemClock.elapsedRealtime()
+        if (lastAutoUpdateErrorMs > 0L && nowMs - lastAutoUpdateErrorMs < 30 * 60_000L) return
+        runUpdateCheck(manual = false)
+    }
+
+    fun checkAppUpdateManual() {
+        if (updateCheckJob?.isActive == true || updateDownloadJob?.isActive == true) return
+        runUpdateCheck(manual = true)
+    }
+
+    private fun runUpdateCheck(manual: Boolean) {
+        updateCheckJob = viewModelScope.launch {
+            _updateState.value = UpdateState.Checking(manual = manual)
+            val nowSec = System.currentTimeMillis() / 1000L
+            when (val res = AppUpdateManager.checkForUpdate()) {
+                is UpdateCheckResult.UpdateAvailable -> {
+                    lastAutoUpdateErrorMs = 0L
+                    repo.updateSettings { it.copy(lastAppUpdateCheckEpochSec = nowSec) }
+                    val skipped = repo.current.settings.effectiveSkippedUpdateVersionCode
+                    if (!manual && res.info.versionCode <= skipped) {
+                        _updateState.value = UpdateState.Idle
+                    } else {
+                        _updateState.value = UpdateState.Available(res.info)
+                    }
+                }
+                UpdateCheckResult.UpToDate -> {
+                    lastAutoUpdateErrorMs = 0L
+                    repo.updateSettings { it.copy(lastAppUpdateCheckEpochSec = nowSec) }
+                    _updateState.value = if (manual) {
+                        UpdateState.UpToDate(checkedAtEpochSec = nowSec)
+                    } else {
+                        UpdateState.Idle
+                    }
+                }
+                is UpdateCheckResult.Failure -> {
+                    if (!manual) {
+                        lastAutoUpdateErrorMs = SystemClock.elapsedRealtime()
+                        _updateState.value = UpdateState.Idle
+                    } else {
+                        _updateState.value = UpdateState.Error(res.reason, manual = true)
+                    }
+                }
+            }
+            updateCheckJob = null
+        }
+    }
+
+    fun startAppUpdateDownload(info: AppUpdateInfo) {
+        if (updateDownloadJob?.isActive == true) return
+        updateDownloadJob = viewModelScope.launch {
+            _updateState.value = UpdateState.Downloading(info, 0L, info.asset.size)
+            try {
+                val apkFile = AppUpdateManager.downloadAndVerify(
+                    context = app,
+                    info = info,
+                    onProgress = { downloaded, total ->
+                        _updateState.value = UpdateState.Downloading(info, downloaded, total)
+                    },
+                    onVerifying = {
+                        _updateState.value = UpdateState.Verifying(info)
+                    },
+                )
+                _updateState.value = UpdateState.ReadyToInstall(info, apkFile.absolutePath)
+            } catch (_: CancellationException) {
+                _updateState.value = UpdateState.Available(info)
+            } catch (e: Exception) {
+                _updateState.value = UpdateState.Error(
+                    message = e.message ?: e.javaClass.simpleName,
+                    manual = true,
+                )
+            } finally {
+                updateDownloadJob = null
+            }
+        }
+    }
+
+    fun cancelAppUpdateDownload() {
+        updateDownloadJob?.cancel()
+    }
+
+    fun skipAvailableUpdate(versionCode: Int) {
+        repo.updateSettings { it.copy(skippedUpdateVersionCode = versionCode) }
+        _updateState.value = UpdateState.Idle
+    }
+
+    fun setAppAutoUpdateCheck(enabled: Boolean) {
+        repo.updateSettings { it.copy(appAutoUpdateCheck = enabled) }
+    }
+
     /** Refreshes due subscriptions on foreground entry without background wakeups. */
     fun maybeAutoUpdateSubscriptions() {
         val s = repo.current.settings
@@ -630,6 +780,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val subs = repo.current.subscriptions
         if (subs.isEmpty()) return
         if (s.isSubWifiOnly && !isOnWifi()) return
+
+        val nowMs = SystemClock.elapsedRealtime()
+        if (lastAutoSubAttemptMs > 0L && nowMs - lastAutoSubAttemptMs < 15 * 60_000L) return
 
         val nowSec = System.currentTimeMillis() / 1000L
         val due = subs.filter { sub ->
@@ -642,6 +795,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             sub.lastUpdatedEpochSec <= 0L || elapsed >= intervalHours * 3600L
         }
         if (due.isEmpty()) return
+        lastAutoSubAttemptMs = nowMs
         if (s.isDebugLogEnabled) {
             DebugLogBuffer.record("auto-update due=${due.size}")
         }
@@ -660,8 +814,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val cm = app.getSystemService(ConnectivityManager::class.java) ?: return false
             val net = cm.activeNetwork ?: return false
             val caps = cm.getNetworkCapabilities(net) ?: return false
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                !cm.isActiveNetworkMetered
+            } else {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            }
         } catch (_: Exception) {
             false
         }
