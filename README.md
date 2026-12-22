@@ -4,7 +4,7 @@
 
 <p>
   <a href="https://github.com/nikolaevichsmor/avel-xray-android/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/nikolaevichsmor/avel-xray-android/build.yml?label=build" alt="build"></a>
-  <img src="https://img.shields.io/badge/version-1.0.0-2563EB" alt="version">
+  <img src="https://img.shields.io/badge/version-1.0.1-2563EB" alt="version">
   <a href="LICENSE"><img src="https://img.shields.io/github/license/nikolaevichsmor/avel-xray-android" alt="license"></a>
   <a href="https://github.com/XTLS/Xray-core"><img src="https://img.shields.io/badge/core-Xray%20v26.11.9-2563EB" alt="core"></a>
   <img src="https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84" alt="Android">
@@ -20,7 +20,15 @@ Uses a single tunnel backend (`Xray native TUN`, PR `#7130`) with no local SOCKS
   <img src="assets/android-routing.png" alt="avel-xray-android — Routing settings" width="31%">
 </p>
 
-## What Is Included in 1.0.0
+## What Changed in 1.0.1
+
+- **In-app updates:** checks GitHub Releases (`update.json`) once a day on launch, downloads the matching ABI APK, verifies `SHA-256` and the release signing certificate before launching the Android installer. Manual check lives under `Settings -> App updates`.
+- **Deep-link import:** handles `avel://import/...`, `avel://add/...`, and `avel://install-config?url=...` for HTTPS subscriptions and `vless://` links with a confirmation dialog before saving.
+- **IPv6 leak fix:** defaults `IPv6` mode to `Block` (`::/0` to blackhole while keeping local IPv6 ranges direct) so dual-stack apps fall back to IPv4 inside the tunnel.
+- **Android 7 & stability fixes:** replaced `java.util.Base64` with Kotlin stdlib encoding for API 24–25, moved VPN stop/revoke/destroy off the main thread with a `Mutex`, handled unexpected Xray core shutdowns, switched Quick Settings tile launches to `TileServiceCompat`, and enforced `lintDebug` in CI.
+- **Storage & subscription hardening:** keeps an encrypted `.bak` state copy, blocks overwriting on Keystore read errors, writes state asynchronously on a dedicated IO thread, normalizes `type=raw` with `flow`, rejects unsupported transports explicitly, and remaps selected nodes and custom rules by unique name when subscription hosts rotate.
+
+## Highlights (1.0.0 Base)
 
 - **Core & stability**
   - `Xray-core v26.11.9` via `AndroidLibXrayLite v26.12.11` (commit `2588aa7d`), built with `-tags http2legacy` to avoid `XTLS/Xray-core#6797`.
@@ -32,7 +40,7 @@ Uses a single tunnel backend (`Xray native TUN`, PR `#7130`) with no local SOCKS
   - Offline-first refresh: connecting never waits on network updates, and failed/empty refreshes keep the last working node list.
   - Optional auto-update on launch (Wi-Fi only by default; interval from server header or 6/12/24 h).
   - TCP ping (default, configurable timeout) and real outbound delay ping (configurable HTTPS probe URL). `Best` runs real delay probes and selects the lowest node.
-  - `X-HWID` header disabled by default; `User-Agent: Avel/1.0.0 (Android)`.
+  - `X-HWID` header disabled by default; `User-Agent: Avel/1.0.1 (Android)`.
 - **Routing & DNS (Zero-Geo)**
   - No `geoip.dat` or `geosite.dat` bundled or loaded.
   - `Bypass LAN`, `Bypass RU` (compact `.ru / .su / .rf` rules), `Block QUIC` (UDP/443), `IPv6` (`Ignore / Block / Tunnel`), `Domain strategy` (`AsIs / IPIfNonMatch`), custom `MTU`, `AdBlock DNS`, and `Split DNS for RU`.
@@ -55,7 +63,7 @@ Uses a single tunnel backend (`Xray native TUN`, PR `#7130`) with no local SOCKS
 
 ## Release Verification
 
-Tagged releases (`v*`) are built by `.github/workflows/release.yml`, signed with the project release keystore, checked for 16 KB `.so` alignment and `XTLS/Xray-core#6797`, and accompanied by `SHA256SUMS-android.txt` plus GitHub Build Provenance Attestations.
+Tagged releases (`v*`) are built by `.github/workflows/release.yml`, signed with the project release keystore, checked for 16 KB `.so` alignment and `XTLS/Xray-core#6797`, and accompanied by `SHA256SUMS-android.txt`, `update.json`, and GitHub Build Provenance Attestations.
 
 Signing certificate SHA-256 fingerprint:
 
@@ -65,8 +73,8 @@ Signing certificate SHA-256 fingerprint:
 
 ```bash
 sha256sum -c SHA256SUMS-android.txt --ignore-missing
-apksigner verify --print-certs avel-xray-android-v1.0.0-arm64-v8a.apk
-gh attestation verify avel-xray-android-v1.0.0-arm64-v8a.apk --repo nikolaevichsmor/avel-xray-android
+apksigner verify --print-certs avel-xray-android-v1.0.1-arm64-v8a.apk
+gh attestation verify avel-xray-android-v1.0.1-arm64-v8a.apk --repo nikolaevichsmor/avel-xray-android
 ```
 
 ## Build from Source
