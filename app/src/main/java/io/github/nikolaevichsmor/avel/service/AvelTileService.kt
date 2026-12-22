@@ -1,10 +1,13 @@
 package io.github.nikolaevichsmor.avel.service
 
+import android.app.PendingIntent
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
+import androidx.core.service.quicksettings.PendingIntentActivityWrapper
+import androidx.core.service.quicksettings.TileServiceCompat
 import io.github.nikolaevichsmor.avel.AvelApp
 import io.github.nikolaevichsmor.avel.ui.MainActivity
 
@@ -20,7 +23,10 @@ class AvelTileService : TileService() {
         val phase = TunnelState.snapshot.value.phase
         if (phase == TunnelPhase.RUNNING || phase == TunnelPhase.STARTING) {
             val stopIntent = Intent(this, AvelVpnService::class.java).setAction(AvelVpnService.ACTION_STOP)
-            startService(stopIntent)
+            try {
+                startService(stopIntent)
+            } catch (_: Exception) {
+            }
             syncTile()
             return
         }
@@ -28,26 +34,25 @@ class AvelTileService : TileService() {
         val app = application as AvelApp
         if (app.repository.current.selectedNode == null || VpnService.prepare(this) != null) {
             val openIntent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val pi = android.app.PendingIntent.getActivity(
-                    this,
-                    2,
-                    openIntent,
-                    android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT,
-                )
-                startActivityAndCollapse(pi)
-            } else {
-                @Suppress("DEPRECATION")
-                startActivityAndCollapse(openIntent)
-            }
+            val wrapper = PendingIntentActivityWrapper(
+                this,
+                2,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT,
+                false,
+            )
+            TileServiceCompat.startActivityAndCollapse(this, wrapper)
             return
         }
 
         val startIntent = Intent(this, AvelVpnService::class.java).setAction(AvelVpnService.ACTION_START)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(startIntent)
-        } else {
-            startService(startIntent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(startIntent)
+            } else {
+                startService(startIntent)
+            }
+        } catch (_: Exception) {
         }
         syncTile()
     }

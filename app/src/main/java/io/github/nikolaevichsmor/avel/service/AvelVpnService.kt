@@ -32,6 +32,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import libv2ray.CoreCallbackHandler
 import libv2ray.CoreController
 import libv2ray.Libv2ray
@@ -58,22 +60,34 @@ class AvelVpnService : VpnService() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var lastNetwork: Network? = null
     private var reconnectJob: Job? = null
-    private val lifecycleLock = Any()
+    private val lifecycleMutex = Mutex()
     private val cancelRequested = AtomicBoolean(false)
+    private val intentionalStop = AtomicBoolean(false)
+
+    override fun onCreate() {
+        super.onCreate()
+        ensureChannel()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 cancelRequested.set(true)
-                stopTunnel()
-                stopSelf()
+                intentionalStop.set(true)
+                TunnelState.update { it.copy(phase = TunnelPhase.STOPPING, message = "Disconnecting…") }
+                scope.launch {
+                    lifecycleMutex.withLock {
+                        stopTunnelLocked(removeForeground = true)
+                    }
+                    stopSelf()
+                }
                 return START_NOT_STICKY
             }
             ACTION_SWITCH -> {
                 cancelRequested.set(false)
                 startAsForeground("Switching…")
                 scope.launch {
-                    synchronized(lifecycleLock) {
+                    lifecycleMutex.withLock {
                         stopTunnelLocked(removeForeground = false)
                         startTunnelLocked()
                     }
@@ -84,7 +98,9 @@ class AvelVpnService : VpnService() {
                 cancelRequested.set(false)
                 startAsForeground("Connecting…")
                 scope.launch {
-                    startTunnel()
+                    lifecycleMutex.withLock {
+                        startTunnelLocked()
+                    }
                 }
                 return START_STICKY
             }
@@ -93,22 +109,33 @@ class AvelVpnService : VpnService() {
 
     override fun onRevoke() {
         cancelRequested.set(true)
-        stopTunnel()
-        stopSelf()
+        intentionalStop.set(true)
+        TunnelState.update { it.copy(phase = TunnelPhase.STOPPING, message = "Disconnecting…") }
+        scope.launch {
+            lifecycleMutex.withLock {
+                stopTunnelLocked(removeForeground = true)
+            }
+            stopSelf()
+        }
         super.onRevoke()
     }
 
     override fun onDestroy() {
         cancelRequested.set(true)
-        stopTunnel()
-        scope.cancel()
-        super.onDestroy()
-    }
-
-    private fun startTunnel() {
-        synchronized(lifecycleLock) {
-            startTunnelLocked()
+        intentionalStop.set(true)
+        unregisterNetworkMonitor()
+        val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        cleanupScope.launch {
+            try {
+                lifecycleMutex.withLock {
+                    stopTunnelLocked(removeForeground = true)
+                }
+            } finally {
+                scope.cancel()
+                cleanupScope.cancel()
+            }
         }
+        super.onDestroy()
     }
 
     private fun startTunnelLocked() {
@@ -193,9 +220,16 @@ class AvelVpnService : VpnService() {
 
             val cm = getSystemService(ConnectivityManager::class.java)
             val activeNet = cm?.activeNetwork
-            if (activeNet != null) {
+            val activeCaps = try {
+                activeNet?.let { cm.getNetworkCapabilities(it) }
+            } catch (_: Exception) {
+                null
+            }
+            if (activeNet != null && activeCaps != null && !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
                 builder.setUnderlyingNetworks(arrayOf(activeNet))
                 lastNetwork = activeNet
+            } else {
+                lastNetwork = null
             }
 
             if (cancelRequested.get()) {
@@ -235,7 +269,23 @@ class AvelVpnService : VpnService() {
 
             val controller = Libv2ray.newCoreController(object : CoreCallbackHandler {
                 override fun startup(): Long = 0
-                override fun shutdown(): Long = 0
+                override fun shutdown(): Long {
+                    if (!intentionalStop.get() && !cancelRequested.get()) {
+                        scope.launch {
+                            lifecycleMutex.withLock {
+                                if (!intentionalStop.get() &&
+                                    !cancelRequested.get() &&
+                                    TunnelState.snapshot.value.phase == TunnelPhase.RUNNING
+                                ) {
+                                    stopTunnelLocked(removeForeground = true)
+                                    fail("Xray core stopped unexpectedly")
+                                    stopSelf()
+                                }
+                            }
+                        }
+                    }
+                    return 0
+                }
                 override fun onEmitStatus(l: Long, s: String?): Long = 0
             })
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && appUids.isNotEmpty()) {
@@ -252,6 +302,7 @@ class AvelVpnService : VpnService() {
                 return
             }
 
+            intentionalStop.set(false)
             // Native Xray TUN (PR #7130): consumes tunFd directly with zero local SOCKS5 port.
             controller.startLoop(xrayCfg, pfd.fd)
             if (cancelRequested.get()) {
@@ -283,11 +334,8 @@ class AvelVpnService : VpnService() {
         }
     }
 
-    private fun stopTunnel() = synchronized(lifecycleLock) {
-        stopTunnelLocked(removeForeground = true)
-    }
-
     private fun stopTunnelLocked(removeForeground: Boolean) {
+        intentionalStop.set(true)
         TunnelState.update { it.copy(phase = TunnelPhase.STOPPING, message = "Disconnecting…") }
 
         unregisterNetworkMonitor()
@@ -436,9 +484,15 @@ class AvelVpnService : VpnService() {
                             lastNetwork != null &&
                             lastNetwork != baselineNetwork
                         ) {
-                            synchronized(lifecycleLock) {
-                                stopTunnelLocked(removeForeground = false)
-                                startTunnelLocked()
+                            lifecycleMutex.withLock {
+                                if (!cancelRequested.get() &&
+                                    TunnelState.snapshot.value.phase == TunnelPhase.RUNNING &&
+                                    lastNetwork != null &&
+                                    lastNetwork != baselineNetwork
+                                ) {
+                                    stopTunnelLocked(removeForeground = false)
+                                    startTunnelLocked()
+                                }
                             }
                         }
                     }
@@ -502,7 +556,6 @@ class AvelVpnService : VpnService() {
     }
 
     private fun buildNotification(text: String): Notification {
-        ensureChannel()
         val openIntent = PendingIntent.getActivity(
             this,
             0,
