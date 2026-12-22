@@ -179,6 +179,44 @@ jobs:
           PY
 
           (cd "${OUT}" && sha256sum *.apk > SHA256SUMS-android.txt && sha256sum -c SHA256SUMS-android.txt)
+
+          APP_VER="$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')"
+          APP_CODE="$(grep -m1 'versionCode' app/build.gradle.kts | sed -E 's/.*=\s*([0-9]+).*/\1/')"
+          python3 - "${OUT}" "${LABEL}" "${APP_VER}" "${APP_CODE}" "${CERT_SHA256}" <<'PY'
+          import json, os, sys
+          out_dir, label, app_ver, app_code, cert_sha256 = sys.argv[1:6]
+          sums = {}
+          with open(os.path.join(out_dir, "SHA256SUMS-android.txt"), "r", encoding="utf-8") as fh:
+              for line in fh:
+                  parts = line.strip().split()
+                  if len(parts) == 2:
+                      sums[parts[1].lstrip("*")] = parts[0]
+          base_url = f"https://github.com/nikolaevichsmor/avel-xray-android/releases/download/{label}"
+          assets = {}
+          for abi in ("arm64-v8a", "armeabi-v7a", "universal"):
+              fname = f"avel-xray-android-{label}-{abi}.apk"
+              fpath = os.path.join(out_dir, fname)
+              if os.path.isfile(fpath) and fname in sums:
+                  assets[abi] = {
+                      "name": fname,
+                      "url": f"{base_url}/{fname}",
+                      "sha256": sums[fname],
+                      "size": os.path.getsize(fpath),
+                  }
+          manifest = {
+              "versionCode": int(app_code),
+              "versionName": app_ver,
+              "tag": label,
+              "minSdk": 24,
+              "certSha256": cert_sha256,
+              "notes": os.environ.get("RELEASE_SUMMARY", f"Release {label}"),
+              "assets": assets,
+          }
+          with open(os.path.join(out_dir, "update.json"), "w", encoding="utf-8") as out:
+              json.dump(manifest, out, indent=2)
+              out.write("\n")
+          print(f"Wrote {out_dir}/update.json for {label} (code {app_code})")
+          PY
           echo "label=${LABEL}" >> "${GITHUB_OUTPUT}"
 
       - name: Attest build provenance
@@ -187,6 +225,7 @@ jobs:
           subject-path: |
             release-assets/*.apk
             release-assets/SHA256SUMS-android.txt
+            release-assets/update.json
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
@@ -205,6 +244,7 @@ jobs:
           - \`avel-xray-android-${GITHUB_REF_NAME}-armeabi-v7a.apk\` — older 32-bit Android devices
           - \`avel-xray-android-${GITHUB_REF_NAME}-universal.apk\` — combined fallback APK
           - \`SHA256SUMS-android.txt\` — SHA-256 checksums
+          - \`update.json\` — signed-release metadata for in-app updates
 
           ### Verification
           Signing certificate SHA-256 fingerprint:
@@ -225,3 +265,4 @@ jobs:
           files: |
             release-assets/*.apk
             release-assets/SHA256SUMS-android.txt
+            release-assets/update.json

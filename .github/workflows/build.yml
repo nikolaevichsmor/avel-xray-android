@@ -68,8 +68,8 @@ jobs:
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
 
-      - name: Run unit tests
-        run: gradle --no-daemon --console=plain testDebugUnitTest
+      - name: Run unit tests and Android Lint
+        run: gradle --no-daemon --console=plain testDebugUnitTest lintDebug
 
       - name: Assemble debug APK
         run: gradle --no-daemon --console=plain assembleDebug
