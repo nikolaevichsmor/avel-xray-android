@@ -3,9 +3,16 @@ package io.github.nikolaevichsmor.avel
 import android.app.Application
 import android.system.Os
 import io.github.nikolaevichsmor.avel.data.StateRepository
+import io.github.nikolaevichsmor.avel.update.AppUpdateManager
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import libv2ray.Libv2ray
 
 class AvelApp : Application() {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     lateinit var repository: StateRepository
         private set
 
@@ -19,5 +26,8 @@ class AvelApp : Application() {
         }
         repository = StateRepository(this)
         Libv2ray.initCoreEnv(filesDir.absolutePath, "")
+        appScope.launch {
+            AppUpdateManager.cleanupOldApks(this@AvelApp)
+        }
     }
 }

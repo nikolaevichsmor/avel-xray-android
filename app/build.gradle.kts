@@ -16,8 +16,18 @@ android {
         applicationId = "io.github.nikolaevichsmor.avel"
         minSdk = 24
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.0.0"
+        versionCode = 6
+        versionName = "1.0.1"
+        buildConfigField(
+            "String",
+            "RELEASE_CERT_SHA256",
+            "\"0E:A9:C0:05:CE:77:B0:23:40:38:C9:34:C8:08:1B:66:39:B6:A3:6B:60:1F:B1:5E:30:65:0C:1D:2B:FE:11:22\"",
+        )
+        buildConfigField(
+            "String",
+            "UPDATE_MANIFEST_URL",
+            "\"https://github.com/nikolaevichsmor/avel-xray-android/releases/latest/download/update.json\"",
+        )
     }
 
     splits {
